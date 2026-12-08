@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Schach-Brett</title>
+<!--
+  Telegram-Mini-App: Rätsel am echten Brett lösen (Figuren ziehen oder antippen).
+
+  So arbeitet sie zusammen mit dem Bot:
+  1. Der Bot öffnet diese Seite über einen Knopf und hängt die Rätseldaten hinten an
+     die Adresse an: index.html#p=<Base64-JSON>. Der Teil nach "#" wird nie an den
+     Server geschickt, die Webseite selbst speichert also nichts.
+  2. Die Seite prüft die Züge mit denselben Regeln wie bot/puzzle.py.
+  3. Am Ende schickt sie mit Telegram.WebApp.sendData() eine Liste aller Aktionen
+     (Züge, Tipp, Lösung) an den Bot. Der spielt sie in seiner eigenen Rätsel-Sitzung
+     nach – die Bewertung macht also weiterhin der Bot.
+
+  Schachregeln: chess.js (BSD-Lizenz), wird von jsDelivr geladen.
+  Figuren: „Staunty“ von sadsnake1, CC BY-NC-SA 4.0 (siehe pieces/LIZENZ.md).
+-->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #1f2125);
+    --text: var(--tg-theme-text-color, #f2f3f5);
+    --hint-text: var(--tg-theme-hint-color, #9a9ea6);
+    --card: var(--tg-theme-secondary-bg-color, #2a2d33);
+    --button: var(--tg-theme-button-color, #5d9948);
+    --button-text: var(--tg-theme-button-text-color, #ffffff);
+    --light: #ebecd0;
+    --dark: #739552;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
+  body { padding: 14px 12px 20px; display: flex; flex-direction: column; align-items: center; gap: 12px;
+    min-height: 100vh; user-select: none; -webkit-user-select: none; }
+  header { width: 100%; max-width: 480px; display: flex; justify-content: space-between; align-items: baseline; }
+  #title { font-size: 18px; font-weight: 700; }
+  #turn { font-size: 14px; color: var(--hint-text); }
+
+  #board-wrap { position: relative; width: min(100%, 480px); aspect-ratio: 1; }
+  #board { display: grid; grid-template-columns: repeat(8, 1fr); width: 100%; height: 100%;
+    border-radius: 10px; overflow: hidden; touch-action: none;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, .35); }
+  .sq { position: relative; display: flex; align-items: center; justify-content: center; }
+  .sq.light { background: var(--light); }
+  .sq.dark { background: var(--dark); }
+  .sq img { width: 100%; height: 100%; pointer-events: none; position: relative; z-index: 2; }
+  /* Markierungen liegen als ::before unter der Figur */
+  .sq::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+  .sq.last::before { background: rgba(245, 246, 130, .55); }
+  .sq.selected::before { background: rgba(255, 255, 80, .65); }
+  .sq.check::before { background: radial-gradient(circle, rgba(255, 40, 40, .95) 0%, rgba(224, 30, 30, .45) 55%, transparent 75%); }
+  .sq.hint::before { box-shadow: inset 0 0 0 4px #3d8bfd; background: rgba(61, 139, 253, .25); animation: pulse 1.2s infinite; }
+  .sq.wrong::before { background: rgba(214, 59, 59, .6); }
+  .sq.target::after { content: ""; position: absolute; width: 30%; height: 30%; border-radius: 50%;
+    background: rgba(0, 0, 0, .2); z-index: 3; pointer-events: none; }
+  .sq.target.capture::after { width: 100%; height: 100%; background: transparent;
+    box-shadow: inset 0 0 0 6px rgba(0, 0, 0, .2); border-radius: 50%; }
+  .sq.drag-from img { opacity: .3; }
+  .coord { position: absolute; font-size: 11px; font-weight: 700; z-index: 2; pointer-events: none; }
+  .coord.file { right: 3px; bottom: 1px; }
+  .coord.rank { left: 3px; top: 1px; }
+  .light .coord { color: var(--dark); }
+  .dark .coord { color: var(--light); }
+  @keyframes pulse { 50% { box-shadow: inset 0 0 0 4px rgba(61, 139, 253, .35); } }
+
+  #drag { position: fixed; pointer-events: none; z-index: 50; display: none;
+    filter: drop-shadow(0 6px 8px rgba(0, 0, 0, .35)); }
+
+  #promo { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); display: flex;
+    align-items: center; justify-content: center; gap: 8px; border-radius: 10px; z-index: 20; }
+  #promo[hidden] { display: none; }
+  #promo button { width: 22%; aspect-ratio: 1; border: 0; border-radius: 12px; background: var(--light); padding: 4px; }
+  #promo img { width: 100%; height: 100%; }
+
+  #status { width: 100%; max-width: 480px; min-height: 48px; padding: 12px 14px; border-radius: 12px;
+    background: var(--card); font-size: 15px; line-height: 1.35; }
+  #buttons { width: 100%; max-width: 480px; display: flex; gap: 10px; }
+  #buttons button { flex: 1; padding: 13px 0; border: 0; border-radius: 12px; font-size: 16px; font-weight: 600;
+    background: var(--card); color: var(--text); }
+  #buttons button:disabled { opacity: .4; }
+  #done { width: 100%; max-width: 480px; padding: 14px 0; border: 0; border-radius: 12px; font-size: 17px;
+    font-weight: 700; background: var(--button); color: var(--button-text); }
+  #done[hidden], #debug[hidden] { display: none; }
+  #debug { width: 100%; max-width: 480px; white-space: pre-wrap; font-size: 12px; color: var(--hint-text); }
+</style>
+</head>
+<body>
+<header><div id="title">Rätsel</div><div id="turn"></div></header>
+<div id="board-wrap">
+  <div id="board"></div>
+  <div id="promo" hidden></div>
+</div>
+<div id="status">Lade …</div>
+<div id="buttons">
+  <button id="hint-btn">💡 Tipp</button>
+  <button id="solution-btn">🏳️ Lösung</button>
+</div>
+<button id="done" hidden>Ergebnis an den Bot schicken</button>
+<pre id="debug" hidden></pre>
+<img id="drag" alt="">
+
+<script type="module">
+import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm";
+
+const tg = window.Telegram?.WebApp;
+const inTelegram = Boolean(tg && tg.initData);  // außerhalb von Telegram: Testbetrieb
+if (tg) {
+  tg.ready();
+  tg.expand();
+  tg.disableVerticalSwipes?.();  // sonst schließt ein Wischen nach unten die App
+}
+
+const $ = (id) => document.getElementById(id);
+const boardEl = $("board");
+const statusEl = $("status");
+
+// --- Rätseldaten aus der Adresse lesen ----------------------------------------
+// {i: Rätsel-ID, f: FEN, s: restliche Lösung (UCI), a: weitere richtige erste Züge,
+//  l: letzter Zug vor der Stellung, t: Überschrift, p: Halbzüge seit Rätselbeginn}
+function readPuzzle() {
+  const match = location.hash.match(/p=([A-Za-z0-9_-]+)/);
+  if (!match) throw new Error("Keine Rätseldaten in der Adresse.");
+  let b64 = match[1].replace(/-/g, "+").replace(/_/g, "/");
+  b64 += "=".repeat((4 - (b64.length % 4)) % 4);
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+let data;
+try {
+  data = readPuzzle();
+} catch (error) {
+  statusEl.textContent = "⚠️ " + error.message + " Öffne das Brett bitte über den Knopf im Bot.";
+  throw error;
+}
+
+const game = new Chess(data.f);
+const me = game.turn();               // "w" oder "b": diese Seite spielt der Nutzer
+const solution = data.s;
+const accepted = data.a || [];
+const events = [];                    // was der Bot später nachspielt: "h", "s", "m:e2e4"
+let step = 0;                         // nächster erwarteter Zug in solution
+let wrongAttempts = 0, hintUsed = false, finished = false, busy = false;
+let lastMove = data.l ? { from: data.l.slice(0, 2), to: data.l.slice(2, 4) } : null;
+let selected = null, hintSquare = null, wrongSquare = null;
+
+$("title").textContent = data.t || "Rätsel";
+
+// --- Hilfsfunktionen -----------------------------------------------------------
+const FILES = "abcdefgh";
+const GERMAN = { N: "S", B: "L", R: "T", Q: "D" };
+const sanDe = (san) => san.replace(/[NBRQ]/g, (c) => GERMAN[c]);  // Figurenbuchstaben auf Deutsch
+const toMove = (uci) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+const uciOf = (move) => move.from + move.to + (move.promotion || "");
+const pieceSrc = (piece) => `pieces/${piece.color}${piece.type.toUpperCase()}.svg`;
+const haptic = (kind) => tg?.HapticFeedback?.notificationOccurred?.(kind);
+
+function setStatus(html) { statusEl.innerHTML = html; }
+
+function squareOrder() {
+  // Seite am Zug unten: für Weiß a8 oben links, für Schwarz h1 oben links
+  const squares = [];
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const file = me === "w" ? col : 7 - col;
+      const rank = me === "w" ? 8 - row : row + 1;
+      squares.push({ name: FILES[file] + rank, file, rank, row, col });
+    }
+  }
+  return squares;
+}
+
+function targetsOf(square) {
+  return game.moves({ square, verbose: true }).map((m) => m.to);
+}
+
+// --- Brett zeichnen ------------------------------------------------------------
+function render() {
+  const targets = selected ? targetsOf(selected) : [];
+  const checkSquare = game.inCheck() ? findKing(game.turn()) : null;
+  boardEl.innerHTML = "";
+  for (const sq of squareOrder()) {
+    const el = document.createElement("div");
+    // a1 (Linie 0, Reihe 1) ist dunkel; sq.rank zählt ab 1
+    el.className = "sq " + ((sq.file + sq.rank) % 2 === 0 ? "light" : "dark");
+    el.dataset.square = sq.name;
+    if (lastMove && (sq.name === lastMove.from || sq.name === lastMove.to)) el.classList.add("last");
+    if (sq.name === selected) el.classList.add("selected");
+    if (sq.name === checkSquare) el.classList.add("check");
+    if (sq.name === hintSquare) el.classList.add("hint");
+    if (sq.name === wrongSquare) el.classList.add("wrong");
+    const piece = game.get(sq.name);
+    if (targets.includes(sq.name)) el.classList.add("target", ...(piece ? ["capture"] : []));
+    if (piece) {
+      const img = document.createElement("img");
+      img.src = pieceSrc(piece);
+      img.alt = "";
+      img.draggable = false;
+      el.appendChild(img);
+    }
+    if (sq.row === 7) el.insertAdjacentHTML("beforeend", `<span class="coord file">${FILES[sq.file]}</span>`);
+    if (sq.col === 0) el.insertAdjacentHTML("beforeend", `<span class="coord rank">${sq.rank}</span>`);
+    boardEl.appendChild(el);
+  }
+  const color = game.turn() === "w" ? "⚪ Weiß" : "⚫ Schwarz";
+  $("turn").textContent = finished ? "" : `${color} am Zug`;
+  $("hint-btn").disabled = $("solution-btn").disabled = finished || busy;
+}
+
+function findKing(color) {
+  for (const row of game.board()) for (const p of row) if (p && p.type === "k" && p.color === color) return p.square;
+  return null;
+}
+
+// Figur von einem Feld zum anderen gleiten lassen (nach render() aufrufen)
+function animate(from, to) {
+  const fromEl = boardEl.querySelector(`[data-square="${from}"]`);
+  const img = boardEl.querySelector(`[data-square="${to}"] img`);
+  if (!fromEl || !img) return;
+  const a = fromEl.getBoundingClientRect(), b = img.parentElement.getBoundingClientRect();
+  img.style.transform = `translate(${a.left - b.left}px, ${a.top - b.top}px)`;
+  img.getBoundingClientRect();  // Browser zwingen, die Startposition zu übernehmen
+  img.style.transition = "transform .25s ease";
+  img.style.transform = "";
+}
+
+// --- Eingabe: Ziehen oder Antippen --------------------------------------------
+const dragImg = $("drag");
+let drag = null;  // {from, startX, startY, moved}
+
+boardEl.addEventListener("pointerdown", (event) => {
+  if (finished || busy) return;
+  const square = event.target.closest(".sq")?.dataset.square;
+  if (!square) return;
+  const piece = game.get(square);
+
+  // Antippen: Figur ist schon gewählt und das Feld ist ein Ziel → ziehen
+  if (selected && targetsOf(selected).includes(square)) {
+    tryMove(selected, square);
+    return;
+  }
+  if (!piece || piece.color !== me) {
+    selected = null;
+    render();
+    return;
+  }
+  selected = square;
+  wrongSquare = null;
+  render();
+
+  // Ziehen vorbereiten: Kopie der Figur folgt dem Finger
+  const sqEl = boardEl.querySelector(`[data-square="${square}"]`);
+  const size = sqEl.getBoundingClientRect().width;
+  dragImg.src = pieceSrc(piece);
+  dragImg.style.width = dragImg.style.height = size * 1.15 + "px";
+  drag = { from: square, startX: event.clientX, startY: event.clientY, moved: false, size };
+  boardEl.setPointerCapture(event.pointerId);
+});
+
+boardEl.addEventListener("pointermove", (event) => {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
+  if (!drag.moved) {
+    drag.moved = true;
+    boardEl.querySelector(`[data-square="${drag.from}"]`).classList.add("drag-from");
+    dragImg.style.display = "block";
+  }
+  const half = (drag.size * 1.15) / 2;
+  dragImg.style.left = event.clientX - half + "px";
+  dragImg.style.top = event.clientY - half * 1.3 + "px";  // etwas über dem Finger, damit man sie sieht
+});
+
+function endDrag(event) {
+  if (!drag) return;
+  const wasMoved = drag.moved, from = drag.from;
+  drag = null;
+  dragImg.style.display = "none";
+  if (!wasMoved) return;  // nur angetippt: Figur bleibt ausgewählt
+  const under = document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".sq");
+  const to = under?.dataset.square;
+  if (to && to !== from && targetsOf(from).includes(to)) {
+    tryMove(from, to, false);
+  } else {
+    render();  // zurück aufs Ausgangsfeld
+  }
+}
+boardEl.addEventListener("pointerup", endDrag);
+boardEl.addEventListener("pointercancel", endDrag);
+
+// --- Züge prüfen (gleiche Regeln wie bot/puzzle.py) ------------------------------
+function tryMove(from, to, withAnimation = true) {
+  const options = game.moves({ square: from, verbose: true }).filter((m) => m.to === to);
+  if (!options.length) return;
+  if (options.some((m) => m.promotion)) {
+    askPromotion(from, to);
+    return;
+  }
+  playerMove(from + to, withAnimation);
+}
+
+function askPromotion(from, to) {
+  const promo = $("promo");
+  promo.innerHTML = "";
+  for (const type of ["q", "r", "b", "n"]) {
+    const button = document.createElement("button");
+    button.innerHTML = `<img src="${pieceSrc({ color: me, type })}" alt="">`;
+    button.onclick = () => { promo.hidden = true; playerMove(from + to + type, true); };
+    promo.appendChild(button);
+  }
+  promo.hidden = false;
+}
+
+function playerMove(uci, withAnimation) {
+  selected = null;
+  const expected = solution[step];
+  const isAlternative = step === 0 && accepted.includes(uci);
+  const test = new Chess(game.fen());
+  const san = sanDe(test.move(toMove(uci)).san);
+  const givesMate = test.isCheckmate();
+  events.push("m:" + uci);
+
+  if (uci !== expected && !isAlternative && !givesMate) {
+    // Falsch: Zug wird nicht ausgeführt, zählt aber als Fehlversuch
+    wrongAttempts++;
+    wrongSquare = uci.slice(2, 4);
+    haptic("error");
+    setStatus(wrongAttempts === 1
+      ? `❌ <b>${san}</b> ist nicht die Lösung. Das Rätsel zählt damit als nicht gelöst – probier aber gern weiter!`
+      : `❌ <b>${san}</b> ist auch nicht richtig. Versuch es weiter oder nimm Tipp/Lösung.`);
+    render();
+    setTimeout(() => { wrongSquare = null; render(); }, 700);
+    return;
+  }
+
+  // Richtig: ausführen
+  const move = game.move(toMove(uci));
+  lastMove = move;
+  hintSquare = null;
+  wrongSquare = null;
+  step = game.isCheckmate() || isAlternative ? solution.length : step + 1;
+  render();
+  if (withAnimation) animate(move.from, move.to);
+  haptic("success");
+
+  if (step >= solution.length) {
+    finish(solvedText(san));
+    return;
+  }
+  // Antwort des Gegners kurz danach
+  busy = true;
+  setStatus(`✅ <b>${san}</b> – richtig!`);
+  render();
+  setTimeout(() => {
+    const reply = game.move(toMove(solution[step]));
+    step++;
+    lastMove = reply;
+    busy = false;
+    render();
+    animate(reply.from, reply.to);
+    if (step >= solution.length) {
+      finish(solvedText(san));
+    } else {
+      setStatus(`✅ <b>${san}</b> – richtig! Gegner antwortet: <b>${sanDe(reply.san)}</b>. Weiter geht's!`);
+    }
+  }, 500);
+}
+
+// Wie im Bot: ehrlich bleiben, wenn vorher ein Fehlversuch war
+function solvedText(san) {
+  return wrongAttempts
+    ? `✅ <b>${san}</b> – richtig, Rätsel zu Ende gespielt (zählt wegen des Fehlversuchs als nicht gelöst).`
+    : `🎉 <b>${san}</b> – Rätsel gelöst!`;
+}
+
+// --- Tipp und Lösung ------------------------------------------------------------
+$("hint-btn").onclick = () => {
+  if (finished || busy) return;
+  if (!hintUsed) events.push("h");
+  hintUsed = true;
+  hintSquare = solution[step].slice(0, 2);
+  const names = { k: "Der König", q: "Die Dame", r: "Der Turm", b: "Der Läufer", n: "Der Springer", p: "Der Bauer" };
+  setStatus(`💡 ${names[game.get(hintSquare).type]} auf ${hintSquare} muss ziehen.`);
+  render();
+};
+
+$("solution-btn").onclick = () => {
+  if (finished || busy) return;
+  events.push("s");
+  busy = true;
+  selected = hintSquare = null;
+  const line = [];
+  const playNext = () => {
+    if (step >= solution.length) {
+      busy = false;
+      finish(`🏳️ Lösung: <b>${line.join(" ")}</b>`, true);
+      return;
+    }
+    const move = game.move(toMove(solution[step++]));
+    line.push(sanDe(move.san));
+    lastMove = move;
+    render();
+    animate(move.from, move.to);
+    setTimeout(playNext, 650);
+  };
+  playNext();
+};
+
+// --- Ende: Ergebnis an den Bot --------------------------------------------------
+function finish(text, gaveUp = false) {
+  finished = true;
+  const result = gaveUp || wrongAttempts ? "❌ nicht gelöst" : hintUsed ? "💡 mit Tipp gelöst" : "✅ gelöst";
+  setStatus(`${text}<br>Ergebnis: <b>${result}</b>`);
+  render();
+  const payload = JSON.stringify({ i: data.i, p: data.p, e: events });
+  let sent = false;
+  const send = () => {
+    if (sent) return;
+    sent = true;
+    if (inTelegram) tg.sendData(payload);  // schließt die App, der Bot bekommt die Daten
+    else { $("debug").hidden = false; $("debug").textContent = "Testbetrieb – an den Bot ginge:\n" + payload; }
+  };
+  $("done").hidden = false;
+  $("done").onclick = send;
+  setTimeout(send, 1600);
+}
+
+render();
+setStatus(data.intro || "Finde den besten Zug! Figur ziehen oder antippen.");
+</script>
+</body>
+</html>
