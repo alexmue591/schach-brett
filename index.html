@@ -107,7 +107,10 @@
 import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm";
 
 const tg = window.Telegram?.WebApp;
-const inTelegram = Boolean(tg && tg.initData);  // außerhalb von Telegram: Testbetrieb
+// In Telegram kennt die App ihre Plattform ("ios", "android", "macos" …), im normalen
+// Browser steht dort "unknown". (initData eignet sich dafür nicht: Öffnet man die App über
+// einen Knopf im Menü unten, ist initData leer – sendData funktioniert aber genau dann.)
+const inTelegram = Boolean(tg && tg.platform && tg.platform !== "unknown");
 if (tg) {
   tg.ready();
   tg.expand();
@@ -421,7 +424,15 @@ function finish(text, gaveUp = false) {
   const send = () => {
     if (sent) return;
     sent = true;
-    if (inTelegram) tg.sendData(payload);  // schließt die App, der Bot bekommt die Daten
+    if (inTelegram) {
+      try {
+        tg.sendData(payload);  // schließt die App, der Bot bekommt die Daten
+      } catch (error) {
+        sent = false;
+        setStatus("⚠️ Senden ging nicht: " + error.message + "<br>Öffne das Brett bitte über den Knopf "
+          + "„♟️ Am Brett lösen“ unten im Menü (nicht über einen Link).");
+      }
+    }
     else { $("debug").hidden = false; $("debug").textContent = "Testbetrieb – an den Bot ginge:\n" + payload; }
   };
   $("done").hidden = false;
