@@ -17,7 +17,7 @@
      nach – die Bewertung macht also weiterhin der Bot.
 
   Schachregeln: chess.js (BSD-Lizenz), wird von jsDelivr geladen.
-  Figuren: „Staunty“ von sadsnake1, CC BY-NC-SA 4.0 (siehe pieces/LIZENZ.md).
+  Figuren: „Staunty“ von sadsnake1, CC BY-NC-SA 4.0 (siehe LIZENZ.md, gleicher Ordner).
 -->
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -156,7 +156,8 @@ const GERMAN = { N: "S", B: "L", R: "T", Q: "D" };
 const sanDe = (san) => san.replace(/[NBRQ]/g, (c) => GERMAN[c]);  // Figurenbuchstaben auf Deutsch
 const toMove = (uci) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
 const uciOf = (move) => move.from + move.to + (move.promotion || "");
-const pieceSrc = (piece) => `pieces/${piece.color}${piece.type.toUpperCase()}.svg`;
+// Figurenbilder liegen im selben Ordner wie diese Seite (wK.svg, bP.svg …)
+const pieceSrc = (piece) => `${piece.color}${piece.type.toUpperCase()}.svg`;
 const haptic = (kind) => tg?.HapticFeedback?.notificationOccurred?.(kind);
 
 function setStatus(html) { statusEl.innerHTML = html; }
